@@ -549,6 +549,125 @@ class GDriveBackupScenariosTest(unittest.TestCase):
         self.assertTrue((plugin_link / ".git").is_dir())
         self.assertTrue((plugin_link / "custom_note.txt").exists())
 
+    def test_uninstall_rejects_linked_parent_and_preserves_marketplace_checkout(self) -> None:
+        sandbox_home = self.base / "uninst_home"
+        omarchy_dir = sandbox_home / ".config" / "omarchy"
+        omarchy_dir.mkdir(parents=True)
+        env = dict(os.environ)
+        env["HOME"] = str(sandbox_home)
+        env["XDG_CONFIG_HOME"] = str(sandbox_home / ".config")
+        env["XDG_DATA_HOME"] = str(sandbox_home / ".local" / "share")
+        env["XDG_STATE_HOME"] = str(sandbox_home / ".local" / "state")
+        env["DBUS_SESSION_BUS_ADDRESS"] = ""
+        env["XDG_RUNTIME_DIR"] = str(sandbox_home / "runtime")
+        env["PATH"] = "/usr/bin:/bin"
+
+        # 1. Linked parent (~/.config/omarchy/plugins -> outside_dir) must NOT be followed
+        outside_parent = self.base / "outside_plugins"
+        (outside_parent / "sahal9229.gdrive-backup").mkdir(parents=True)
+        (outside_parent / "sahal9229.gdrive-backup" / "manifest.json").write_text(
+            (REPO_ROOT / "manifest.json").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (omarchy_dir / "plugins").symlink_to(outside_parent)
+
+        res_link_parent = subprocess.run(
+            [str(REPO_ROOT / "scripts" / "uninstall.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(res_link_parent.returncode, 0, res_link_parent.stderr)
+        self.assertTrue((outside_parent / "sahal9229.gdrive-backup" / "manifest.json").exists())
+        (omarchy_dir / "plugins").unlink()
+
+        # 2. Real plugins dir: preserve .git checkout and unowned dirs; remove only owned files
+        plugins_dir = omarchy_dir / "plugins"
+        plugins_dir.mkdir()
+        git_checkout = plugins_dir / "sahal9229.gdrive-backup"
+        git_checkout.mkdir()
+        (git_checkout / ".git").mkdir()
+        (git_checkout / "manifest.json").write_text('{"id":"sahal9229.gdrive-backup"}', encoding="utf-8")
+        (git_checkout / "Panel.qml").write_text("// checkout", encoding="utf-8")
+
+        unowned = plugins_dir / "local.gdrive-backup"
+        unowned.mkdir()
+        (unowned / "manifest.json").write_text('{"id":"someone.else"}', encoding="utf-8")
+        (unowned / "Panel.qml").write_text("// unowned", encoding="utf-8")
+
+        res_preserve = subprocess.run(
+            [str(REPO_ROOT / "scripts" / "uninstall.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(res_preserve.returncode, 0, res_preserve.stderr)
+        self.assertTrue((git_checkout / ".git").is_dir())
+        self.assertTrue((git_checkout / "Panel.qml").exists())
+        self.assertTrue((unowned / "Panel.qml").exists())
+
+        # 3. Owned non-git plugin dir removes only owned files and preserves unrelated files
+        (git_checkout / ".git").rmdir()
+        (git_checkout / "keep_user_file.txt").write_text("keep", encoding="utf-8")
+        res_owned = subprocess.run(
+            [str(REPO_ROOT / "scripts" / "uninstall.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(res_owned.returncode, 0, res_owned.stderr)
+        self.assertFalse((git_checkout / "manifest.json").exists())
+        self.assertFalse((git_checkout / "Panel.qml").exists())
+        self.assertTrue((git_checkout / "keep_user_file.txt").exists())
+
+    def test_execute_rclone_bounded_errors_and_deadline_termination(self) -> None:
+        import time
+
+        runner = self._runner()
+        # 1. Bounded diagnostic buffer when child emits 150 errors
+        spam_cmd = [
+            sys.executable,
+            "-c",
+            (
+                "import json, sys; "
+                "[sys.stderr.write(json.dumps({'level':'error','msg':f'err {i}','object':f'f{i}'})+'\\n') "
+                "for i in range(150)]; sys.exit(1)"
+            ),
+        ]
+        ok, err_msg, _auth, summary = runner._execute_rclone(spam_cmd)
+        self.assertFalse(ok)
+        self.assertEqual(summary["errors"], 150)
+        self.assertEqual(err_msg, "f149: err 149")
+
+        # 2. Overall deadline terminates hung child and BackupRunner releases lock
+        runner.config.backup.run_timeout_seconds = 10
+        runner.config.backup.max_retries = 0
+        hang_cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+        t0 = time.monotonic()
+        ok2, err_msg2, _auth2, _summary2 = runner._execute_rclone(hang_cmd, deadline=t0 + 0.4)
+        elapsed = time.monotonic() - t0
+        self.assertFalse(ok2)
+        self.assertIn("deadline", err_msg2.lower())
+        self.assertLess(elapsed, 4.0)
+
+        with mock.patch("core.backup.build_rclone_copy_command", return_value=hang_cmd):
+            t1 = time.monotonic()
+            # Override overall_deadline via short config run_timeout_seconds=10? Use 1s via patch or custom start
+            runner.config.backup.run_timeout_seconds = 1
+            with mock.patch.object(
+                runner,
+                "_execute_rclone",
+                wraps=runner._execute_rclone,
+            ):
+                res = runner.run(trigger="manual", install_signals=False)
+            self.assertFalse(res.success)
+            self.assertIn("deadline", res.message.lower())
+            self.assertFalse(self.store.is_backup_locked())
+            self.assertLess(time.monotonic() - t1, 5.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

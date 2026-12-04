@@ -44,6 +44,7 @@ class BackupConfig:
     checkers: int = 4
     timeout_seconds: int = 60
     connect_timeout_seconds: int = 15
+    run_timeout_seconds: int = 3600
     max_retries: int = 3
     retry_base_delay_seconds: int = 5
     bwlimit: str = ""
@@ -195,6 +196,8 @@ def validate_config(cfg: AppConfig) -> AppConfig:
         raise ConfigError("backup.timeout_seconds must be between 5 and 600.")
     if not (5 <= int(cfg.backup.connect_timeout_seconds) <= 120):
         raise ConfigError("backup.connect_timeout_seconds must be between 5 and 120.")
+    if not (10 <= int(cfg.backup.run_timeout_seconds) <= 86400):
+        raise ConfigError("backup.run_timeout_seconds must be between 10 and 86400.")
     if not (0 <= int(cfg.backup.max_retries) <= 10):
         raise ConfigError("backup.max_retries must be between 0 and 10.")
     if not (1 <= int(cfg.backup.retry_base_delay_seconds) <= 300):
@@ -265,6 +268,7 @@ def load_config(config_path: Path | None = None) -> AppConfig:
             checkers=int(b.get("checkers", BackupConfig.checkers)),
             timeout_seconds=int(b.get("timeout_seconds", BackupConfig.timeout_seconds)),
             connect_timeout_seconds=int(b.get("connect_timeout_seconds", BackupConfig.connect_timeout_seconds)),
+            run_timeout_seconds=int(b.get("run_timeout_seconds", BackupConfig.run_timeout_seconds)),
             max_retries=int(b.get("max_retries", BackupConfig.max_retries)),
             retry_base_delay_seconds=int(b.get("retry_base_delay_seconds", BackupConfig.retry_base_delay_seconds)),
             bwlimit=str(b.get("bwlimit", BackupConfig.bwlimit)),
@@ -321,6 +325,7 @@ def serialize_toml(cfg: AppConfig) -> str:
         f"checkers = {cfg.backup.checkers}",
         f"timeout_seconds = {cfg.backup.timeout_seconds}",
         f"connect_timeout_seconds = {cfg.backup.connect_timeout_seconds}",
+        f"run_timeout_seconds = {cfg.backup.run_timeout_seconds}",
         f"max_retries = {cfg.backup.max_retries}",
         f"retry_base_delay_seconds = {cfg.backup.retry_base_delay_seconds}",
         f"bwlimit = {_toml_str(cfg.backup.bwlimit)}",

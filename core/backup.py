@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import selectors
 import shutil
 import signal
 import subprocess
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -27,6 +29,9 @@ from .notifications import Notifier
 from .state import BackupState, StateStore, now_iso
 
 logger = logging.getLogger("gdrive_backup.backup")
+
+MAX_ERROR_BUFFER = 20
+MAX_ERROR_LINE_LEN = 512
 
 
 def _format_bytes(num_bytes: float) -> str:
@@ -279,6 +284,7 @@ class BackupRunner:
         )
 
         # 4. Retry loop for network, drive validation, and rclone copy
+        overall_deadline = start_monotonic + float(self.config.backup.run_timeout_seconds)
         max_attempts = max(1, 1 + self.config.backup.max_retries)
         last_error = ""
         last_summary: dict[str, object] = {}
@@ -287,16 +293,30 @@ class BackupRunner:
             if self._interrupted:
                 last_error = "Backup interrupted by signal"
                 break
+            if time.monotonic() >= overall_deadline:
+                last_error = f"Backup exceeded run deadline ({self.config.backup.run_timeout_seconds}s)"
+                logger.error(last_error)
+                break
 
             if attempt > 0:
                 delay = min(120, self.config.backup.retry_base_delay_seconds * (2 ** (attempt - 1)))
-                logger.info("Retrying backup in %ds (attempt %d/%d)...", delay, attempt + 1, max_attempts)
+                remaining_budget = overall_deadline - time.monotonic()
+                if remaining_budget <= 0:
+                    last_error = f"Backup exceeded run deadline ({self.config.backup.run_timeout_seconds}s)"
+                    logger.error(last_error)
+                    break
+                delay = min(delay, remaining_budget)
+                logger.info("Retrying backup in %.1fs (attempt %d/%d)...", delay, attempt + 1, max_attempts)
                 self._update_state(
-                    lambda s, d=delay, a=attempt: self._set_retrying_state(s, d, a + 1, max_attempts)
+                    lambda s, d=int(delay), a=attempt: self._set_retrying_state(s, d, a + 1, max_attempts)
                 )
                 self.sleep_fn(delay)
                 if self._interrupted:
                     last_error = "Backup interrupted during retry wait"
+                    break
+                if time.monotonic() >= overall_deadline:
+                    last_error = f"Backup exceeded run deadline ({self.config.backup.run_timeout_seconds}s)"
+                    logger.error(last_error)
                     break
 
             # Network check
@@ -343,7 +363,7 @@ class BackupRunner:
                 lambda s: self._set_uploading_state(s, "Uploading files to Google Drive...")
             )
 
-            ok, err_msg, auth_err, summary = self._execute_rclone(cmd)
+            ok, err_msg, auth_err, summary = self._execute_rclone(cmd, deadline=overall_deadline)
             last_summary = summary
 
             if ok:
@@ -469,96 +489,196 @@ class BackupRunner:
             state.progress["active"] = False
             state.progress["pid"] = None
 
-    def _execute_rclone(self, cmd: list[str]) -> tuple[bool, str, bool, dict[str, object]]:
-        """Run rclone subprocess, parse JSON log progress, and return outcome."""
-        errors: list[str] = []
+    @staticmethod
+    def _terminate_process(proc: subprocess.Popen[str]) -> int:
+        """Terminate a child process gracefully, escalating to SIGKILL if needed."""
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            except OSError:
+                pass
+        rc = proc.poll()
+        return rc if rc is not None else -1
+
+    def _execute_rclone(
+        self,
+        cmd: list[str],
+        deadline: float | None = None,
+    ) -> tuple[bool, str, bool, dict[str, object]]:
+        """Run rclone subprocess with bounded diagnostics and an overall run deadline."""
+        errors: deque[str] = deque(maxlen=MAX_ERROR_BUFFER)
+        error_count = 0
         latest_stats: dict[str, object] = {}
         copied_files = 0
         last_progress_write = 0.0
+        timed_out = False
+        effective_deadline = (
+            deadline
+            if deadline is not None
+            else (time.monotonic() + float(self.config.backup.run_timeout_seconds))
+        )
+
+        def _record_error(text: str) -> None:
+            nonlocal error_count
+            error_count += 1
+            errors.append(text[:MAX_ERROR_LINE_LEN])
 
         try:
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
+                text=False,
             )
-            self._active_proc = proc
+            self._active_proc = proc  # type: ignore[assignment]
         except OSError as exc:
             return False, f"Failed to start rclone: {exc}", False, {}
 
         current_file = ""
+        selector = selectors.DefaultSelector()
+        pending_buf = ""
+        returncode = -1
+
+        def _handle_stderr_line(raw_line: str) -> None:
+            nonlocal copied_files, current_file, latest_stats, last_progress_write
+            line = raw_line.strip()
+            if not line:
+                return
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                safe = redact_secrets(line)
+                logger.info("rclone: %s", safe)
+                if "error" in safe.lower():
+                    _record_error(safe)
+                return
+
+            level = str(entry.get("level", "")).lower()
+            msg = redact_secrets(str(entry.get("msg", "")))
+            obj = str(entry.get("object", ""))
+            stats = entry.get("stats")
+
+            if obj and msg.startswith("Copied"):
+                copied_files += 1
+                current_file = obj
+                logger.info("rclone: %s: %s", msg, obj)
+
+            if level in ("error", "critical"):
+                err_text = f"{obj}: {msg}" if obj else msg
+                logger.error("rclone error: %s", err_text)
+                _record_error(err_text)
+
+            if isinstance(stats, dict):
+                latest_stats = stats
+                total_bytes = float(stats.get("totalBytes", 0) or 0)
+                done_bytes = float(stats.get("bytes", 0) or 0)
+                pct = int(round((done_bytes / total_bytes) * 100)) if total_bytes > 0 else 0
+                pct = max(0, min(100, pct))
+                speed = float(stats.get("speed", 0) or 0)
+                eta = stats.get("eta")
+
+                now = time.monotonic()
+                if now - last_progress_write >= 1.0:
+                    last_progress_write = now
+                    self._update_state(
+                        lambda s, p=pct, sp=speed, e=eta, d=done_bytes, t=total_bytes, f=current_file: self._write_progress(
+                            s, p, sp, e, d, t, f
+                        )
+                    )
+
         try:
             assert proc.stderr is not None
-            for raw_line in proc.stderr:
-                line = raw_line.strip()
-                if not line:
+            fd = proc.stderr.fileno()
+            os.set_blocking(fd, False)
+            selector.register(fd, selectors.EVENT_READ)
+
+            while True:
+                if self._interrupted:
+                    self._terminate_process(proc)  # type: ignore[arg-type]
+                    break
+
+                remaining = effective_deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    logger.error(
+                        "rclone run exceeded overall deadline (%ds); terminating child.",
+                        self.config.backup.run_timeout_seconds,
+                    )
+                    self._terminate_process(proc)  # type: ignore[arg-type]
+                    break
+
+                events = selector.select(timeout=min(0.5, remaining))
+                if not events:
+                    if proc.poll() is not None:
+                        break
                     continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    safe = redact_secrets(line)
-                    logger.info("rclone: %s", safe)
-                    if "error" in safe.lower():
-                        errors.append(safe)
-                    continue
 
-                level = str(entry.get("level", "")).lower()
-                msg = redact_secrets(str(entry.get("msg", "")))
-                obj = str(entry.get("object", ""))
-                stats = entry.get("stats")
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    if pending_buf:
+                        _handle_stderr_line(pending_buf)
+                        pending_buf = ""
+                    break
 
-                if obj and msg.startswith("Copied"):
-                    copied_files += 1
-                    current_file = obj
-                    logger.info("rclone: %s: %s", msg, obj)
-
-                if level in ("error", "critical"):
-                    err_text = f"{obj}: {msg}" if obj else msg
-                    logger.error("rclone error: %s", err_text)
-                    errors.append(err_text)
-
-                if isinstance(stats, dict):
-                    latest_stats = stats
-                    total_bytes = float(stats.get("totalBytes", 0) or 0)
-                    done_bytes = float(stats.get("bytes", 0) or 0)
-                    pct = int(round((done_bytes / total_bytes) * 100)) if total_bytes > 0 else 0
-                    pct = max(0, min(100, pct))
-                    speed = float(stats.get("speed", 0) or 0)
-                    eta = stats.get("eta")
-
-                    now = time.monotonic()
-                    if now - last_progress_write >= 1.0:
-                        last_progress_write = now
-                        self._update_state(
-                            lambda s, p=pct, sp=speed, e=eta, d=done_bytes, t=total_bytes, f=current_file: self._write_progress(
-                                s, p, sp, e, d, t, f
-                            )
-                        )
+                pending_buf += chunk.decode("utf-8", errors="replace")
+                while "\n" in pending_buf:
+                    raw_line, pending_buf = pending_buf.split("\n", 1)
+                    _handle_stderr_line(raw_line)
         finally:
+            try:
+                selector.close()
+            except Exception:
+                pass
             if proc.stderr is not None:
-                proc.stderr.close()
-            returncode = proc.wait()
+                try:
+                    proc.stderr.close()
+                except OSError:
+                    pass
+            if proc.poll() is None:
+                returncode = self._terminate_process(proc)  # type: ignore[arg-type]
+            else:
+                try:
+                    returncode = proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    returncode = self._terminate_process(proc)  # type: ignore[arg-type]
             self._active_proc = None
 
         summary = {
             "files_transferred": int(latest_stats.get("transfers", copied_files) or copied_files),
             "bytes_transferred": int(latest_stats.get("bytes", 0) or 0),
             "checks": int(latest_stats.get("checks", 0) or 0),
-            "errors": int(latest_stats.get("errors", len(errors)) or len(errors)),
+            "errors": int(latest_stats.get("errors", error_count) or error_count),
             "elapsed_sec": round(float(latest_stats.get("elapsedTime", 0.0) or 0.0), 2),
         }
 
         if self._interrupted:
             return False, "Backup interrupted", False, summary
 
+        if timed_out:
+            return (
+                False,
+                f"Backup exceeded run deadline ({self.config.backup.run_timeout_seconds}s)",
+                False,
+                summary,
+            )
+
         if returncode == 0 and int(summary["errors"]) == 0:
             return True, "", False, summary
 
-        combined_err = "\n".join(errors[-5:]) if errors else f"rclone exited with code {returncode}"
+        recent_errors = list(errors)
+        combined_err = "\n".join(recent_errors[-5:]) if recent_errors else f"rclone exited with code {returncode}"
         is_auth, _ = classify_rclone_error(combined_err)
-        last_err_line = errors[-1] if errors else f"rclone exited with code {returncode}"
+        last_err_line = recent_errors[-1] if recent_errors else f"rclone exited with code {returncode}"
         return False, last_err_line, is_auth, summary
 
     @staticmethod

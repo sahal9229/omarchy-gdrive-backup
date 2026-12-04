@@ -13,6 +13,7 @@ transfers = 2
 checkers = 4
 timeout_seconds = 60
 connect_timeout_seconds = 15
+run_timeout_seconds = 3600
 max_retries = 3
 retry_base_delay_seconds = 5
 bwlimit = ""
