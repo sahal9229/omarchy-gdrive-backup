@@ -1,8 +1,10 @@
 # Omarchy Google Drive Backup
 
-A lightweight, native Google Drive backup manager for **Omarchy Linux** (Arch Linux, Hyprland, Wayland, Quickshell) built with **Python 3**, **`rclone`**, **`systemd` user timers**, **UPower D-Bus**, and **`notify-send`**.
+**A lightweight work-file cloner and safety net for Omarchy Linux** (Arch Linux, Hyprland, Wayland, Quickshell) built with **Python 3**, **`rclone`**, **`systemd` user timers**, **UPower D-Bus**, and **`notify-send`**.
 
-Designed as a reliable, low-overhead background utility—no Electron, no Node.js, no always-running GUI, and **zero automatic deletion of Google Drive files**.
+Work on your projects every day with peace of mind: every new or updated file in your chosen work folder is automatically cloned to Google Drive on schedule (or with one click from your top bar), and **files are never deleted from Google Drive**—so if you accidentally delete something locally or something happens to your computer, your data stays safe in the cloud.
+
+Built as a fast, low-overhead utility with zero Electron, zero Node.js, and zero background polling when idle.
 
 ---
 
@@ -27,7 +29,7 @@ Click the bar icon to inspect backup status, last upload summary, next scheduled
 - Compares checksums (`--checksum`) where supported and skips identical files without re-uploading.
 - Preserves directory hierarchy recursively and handles spaces and special characters safely via subprocess argument lists.
 - Excludes temporary and partially written files (`*.tmp`, `*.part`, `*.partial`, `*.crdownload`, `*.swp`, `*~`, `.~lock.*`, `.goutputstream-*`).
-- Conservative transfer concurrency (`transfers = 2`, `checkers = 4`, `--tpslimit 4`, `--low-level-retries 10`) to stay light on CPU, memory, and Google Drive API quotas.
+- Conservative transfer concurrency (`transfers = 2`, `checkers = 4`, `--tpslimit 8`, `--low-level-retries 10`) to stay light on CPU, memory, and Google Drive API quotas.
 
 ### 2. Native Omarchy Top-Panel Widget (+ Waybar Fallback)
 - **Manual Upload (`Upload Now`)**: Prompts with a confirmation dialog before starting; if battery is below threshold and AC is unplugged, displays a clear low-battery warning while still allowing manual confirmation.
