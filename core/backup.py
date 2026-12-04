@@ -32,6 +32,7 @@ logger = logging.getLogger("gdrive_backup.backup")
 
 MAX_ERROR_BUFFER = 20
 MAX_ERROR_LINE_LEN = 512
+MAX_PENDING_LINE_BYTES = 65536
 
 
 def _format_bytes(num_bytes: float) -> str:
@@ -546,7 +547,8 @@ class BackupRunner:
 
         current_file = ""
         selector = selectors.DefaultSelector()
-        pending_buf = ""
+        pending_bytes = bytearray()
+        skip_oversized_line = False
         returncode = -1
 
         def _handle_stderr_line(raw_line: str) -> None:
@@ -625,15 +627,58 @@ class BackupRunner:
 
                 chunk = os.read(fd, 65536)
                 if not chunk:
-                    if pending_buf:
-                        _handle_stderr_line(pending_buf)
-                        pending_buf = ""
+                    if pending_bytes and not skip_oversized_line:
+                        _handle_stderr_line(pending_bytes.decode("utf-8", errors="replace"))
+                        pending_bytes.clear()
                     break
 
-                pending_buf += chunk.decode("utf-8", errors="replace")
-                while "\n" in pending_buf:
-                    raw_line, pending_buf = pending_buf.split("\n", 1)
-                    _handle_stderr_line(raw_line)
+                offset = 0
+                chunk_len = len(chunk)
+                while offset < chunk_len:
+                    nl_idx = chunk.find(b"\n", offset)
+                    if skip_oversized_line:
+                        if nl_idx == -1:
+                            offset = chunk_len
+                            break
+                        skip_oversized_line = False
+                        offset = nl_idx + 1
+                        continue
+
+                    if nl_idx == -1:
+                        tail_len = chunk_len - offset
+                        if len(pending_bytes) + tail_len > MAX_PENDING_LINE_BYTES:
+                            pending_bytes.clear()
+                            skip_oversized_line = True
+                            logger.warning(
+                                "rclone diagnostic line exceeded %d bytes; discarding.",
+                                MAX_PENDING_LINE_BYTES,
+                            )
+                            _record_error(
+                                f"rclone diagnostic line exceeded {MAX_PENDING_LINE_BYTES} bytes; discarded"
+                            )
+                        else:
+                            pending_bytes.extend(chunk[offset:])
+                        break
+
+                    seg_len = nl_idx - offset
+                    if len(pending_bytes) + seg_len > MAX_PENDING_LINE_BYTES:
+                        pending_bytes.clear()
+                        logger.warning(
+                            "rclone diagnostic line exceeded %d bytes; discarding.",
+                            MAX_PENDING_LINE_BYTES,
+                        )
+                        _record_error(
+                            f"rclone diagnostic line exceeded {MAX_PENDING_LINE_BYTES} bytes; discarded"
+                        )
+                    else:
+                        if pending_bytes:
+                            pending_bytes.extend(chunk[offset:nl_idx])
+                            raw_line = pending_bytes.decode("utf-8", errors="replace")
+                            pending_bytes.clear()
+                        else:
+                            raw_line = chunk[offset:nl_idx].decode("utf-8", errors="replace")
+                        _handle_stderr_line(raw_line)
+                    offset = nl_idx + 1
         finally:
             try:
                 selector.close()

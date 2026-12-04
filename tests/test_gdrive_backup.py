@@ -668,6 +668,24 @@ class GDriveBackupScenariosTest(unittest.TestCase):
             self.assertFalse(self.store.is_backup_locked())
             self.assertLess(time.monotonic() - t1, 5.0)
 
+        # 3. Oversized partial line (>64 KiB without newline) is discarded cleanly and subsequent lines still parse
+        oversized_cmd = [
+            sys.executable,
+            "-c",
+            (
+                "import json, sys; "
+                "sys.stderr.write('X' * 300000); sys.stderr.flush(); "
+                "sys.stderr.write('\\n' + json.dumps({'level':'info','msg':'Copied (new)','object':'ok.txt'}) + '\\n'); "
+                "sys.stderr.write(json.dumps({'level':'info','stats':{'transfers':1,'bytes':10,'checks':1,'errors':0,'elapsedTime':0.1}}) + '\\n'); "
+                "sys.exit(0)"
+            ),
+        ]
+        ok3, err_msg3, _auth3, summary3 = runner._execute_rclone(oversized_cmd)
+        self.assertFalse(ok3)
+        self.assertIn("exceeded", err_msg3.lower())
+        self.assertEqual(summary3["files_transferred"], 1)
+        self.assertEqual(summary3["errors"], 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
