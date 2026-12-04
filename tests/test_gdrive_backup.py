@@ -453,7 +453,11 @@ class GDriveBackupScenariosTest(unittest.TestCase):
             timeout=20,
         )
         self.assertEqual(install_res.returncode, 0, install_res.stderr + install_res.stdout)
-        self.assertTrue((sandbox_home / ".local" / "bin" / "gdrive-backup").exists())
+        wrapper = sandbox_home / ".local" / "bin" / "gdrive-backup"
+        self.assertTrue(wrapper.exists())
+        wrapper_text = wrapper.read_text(encoding="utf-8")
+        self.assertNotIn(str(sandbox_home), wrapper_text)
+        self.assertIn('DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"', wrapper_text)
         self.assertTrue((sandbox_home / ".config" / "gdrive-backup" / "settings.toml").exists())
 
         uninstall_res = subprocess.run(
@@ -469,6 +473,81 @@ class GDriveBackupScenariosTest(unittest.TestCase):
         self.assertFalse((sandbox_home / ".config" / "gdrive-backup").exists())
         # Ensure user local folder & rclone data were untouched
         self.assertTrue(self.src.exists())
+
+    def test_install_preserves_marketplace_checkout_and_rejects_symlinks(self) -> None:
+        sandbox_home = self.base / "mkt_home"
+        plugins_dir = sandbox_home / ".config" / "omarchy" / "plugins"
+        plugins_dir.mkdir(parents=True)
+        (sandbox_home / "bin").mkdir()
+
+        # Restrict PATH so real omarchy-shell is not contacted during sandbox test
+        env = dict(os.environ)
+        env["HOME"] = str(sandbox_home)
+        env["XDG_CONFIG_HOME"] = str(sandbox_home / ".config")
+        env["XDG_DATA_HOME"] = str(sandbox_home / ".local" / "share")
+        env["XDG_STATE_HOME"] = str(sandbox_home / ".local" / "state")
+        env["DBUS_SESSION_BUS_ADDRESS"] = ""
+        env["XDG_RUNTIME_DIR"] = str(sandbox_home / "runtime")
+        env["PATH"] = f"/usr/bin:/bin"
+
+        # 1. Symlinked plugin destination must be rejected safely
+        outside_target = self.base / "outside_dir"
+        outside_target.mkdir()
+        (outside_target / "keep.txt").write_text("safe", encoding="utf-8")
+        plugin_link = plugins_dir / "sahal9229.gdrive-backup"
+        plugin_link.symlink_to(outside_target)
+
+        bad_res = subprocess.run(
+            [
+                str(REPO_ROOT / "scripts" / "install.sh"),
+                "--skip-pkgs",
+                "--skip-systemd",
+                "--yes",
+                "--local-folder",
+                str(self.src),
+                "--destination",
+                f"localtest:{self.remote_root}/{self.dest_subpath}",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertNotEqual(bad_res.returncode, 0)
+        self.assertTrue((outside_target / "keep.txt").exists())
+        plugin_link.unlink()
+
+        # 2. Marketplace-managed checkout (.git present) must be preserved untouched
+        plugin_link.mkdir()
+        (plugin_link / ".git").mkdir()
+        (plugin_link / "custom_note.txt").write_text("preserve me", encoding="utf-8")
+        (plugin_link / "manifest.json").write_text(
+            (REPO_ROOT / "manifest.json").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (plugin_link / "Panel.qml").write_text(
+            (REPO_ROOT / "Panel.qml").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        mkt_res = subprocess.run(
+            [
+                str(REPO_ROOT / "scripts" / "install.sh"),
+                "--skip-pkgs",
+                "--skip-systemd",
+                "--yes",
+                "--local-folder",
+                str(self.src),
+                "--destination",
+                f"localtest:{self.remote_root}/{self.dest_subpath}",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(mkt_res.returncode, 0, mkt_res.stderr + mkt_res.stdout)
+        self.assertTrue((plugin_link / ".git").is_dir())
+        self.assertTrue((plugin_link / "custom_note.txt").exists())
 
 
 if __name__ == "__main__":

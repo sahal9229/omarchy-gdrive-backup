@@ -99,21 +99,37 @@ fi
 
 # 2. Create application, config, state, and bin directories
 info "Installing application files to ${APP_DIR}..."
+if [[ -L "${APP_DIR}" ]]; then
+  err "Refusing to install into symlinked application directory: ${APP_DIR}"
+  exit 1
+fi
+DATA_HOME_REAL="$(realpath -m "${XDG_DATA_HOME}")"
+APP_DIR_REAL="$(realpath -m "${APP_DIR}")"
+REPO_ROOT_REAL="$(realpath -m "${REPO_ROOT}")"
+if [[ "${APP_DIR_REAL}" != "${DATA_HOME_REAL}/gdrive-backup" ]]; then
+  err "Resolved application directory escapes data home: ${APP_DIR_REAL}"
+  exit 1
+fi
+
 mkdir -p "${APP_DIR}" "${BIN_DIR}" "${CFG_DIR}" "${STATE_DIR}"
 chmod 700 "${CFG_DIR}" "${STATE_DIR}"
 
-rm -rf "${APP_DIR}/core" "${APP_DIR}/integration" "${APP_DIR}/config" "${APP_DIR}/systemd" "${APP_DIR}/scripts"
-cp -a "${REPO_ROOT}/core" "${APP_DIR}/"
-cp -a "${REPO_ROOT}/integration" "${APP_DIR}/"
-cp -a "${REPO_ROOT}/config" "${APP_DIR}/"
-cp -a "${REPO_ROOT}/systemd" "${APP_DIR}/"
-cp -a "${REPO_ROOT}/scripts" "${APP_DIR}/"
-cp -a "${REPO_ROOT}/main.py" "${APP_DIR}/main.py"
-chmod 755 "${APP_DIR}/main.py"
+if [[ "${REPO_ROOT_REAL}" != "${APP_DIR_REAL}" ]]; then
+  rm -rf "${APP_DIR}/core" "${APP_DIR}/integration" "${APP_DIR}/config" "${APP_DIR}/systemd" "${APP_DIR}/scripts"
+  cp -a "${REPO_ROOT}/core" "${APP_DIR}/"
+  cp -a "${REPO_ROOT}/integration" "${APP_DIR}/"
+  cp -a "${REPO_ROOT}/config" "${APP_DIR}/"
+  cp -a "${REPO_ROOT}/systemd" "${APP_DIR}/"
+  cp -a "${REPO_ROOT}/scripts" "${APP_DIR}/"
+  cp -a "${REPO_ROOT}/main.py" "${APP_DIR}/main.py"
+  chmod 755 "${APP_DIR}/main.py"
+fi
 
-cat > "${BIN_PATH}" <<EOF
+cat > "${BIN_PATH}" <<'EOF'
 #!/usr/bin/env bash
-exec python3 "${APP_DIR}/main.py" "\$@"
+set -euo pipefail
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+exec python3 "${DATA_HOME}/gdrive-backup/main.py" "$@"
 EOF
 chmod 755 "${BIN_PATH}"
 ok "Installed CLI wrapper at ${BIN_PATH}"
@@ -146,8 +162,8 @@ save_config(cfg, cfg_path)
 PY
   ok "Updated folder/destination in ${CFG_FILE}"
 elif [[ "$NON_INTERACTIVE" -eq 0 ]]; then
-  current_folder=$(PYTHONPATH="${APP_DIR}" python3 -c "from pathlib import Path; from core.config import load_config; print(load_config(Path('${CFG_FILE}')).backup.local_folder)")
-  current_dest=$(PYTHONPATH="${APP_DIR}" python3 -c "from pathlib import Path; from core.config import load_config; print(load_config(Path('${CFG_FILE}')).backup.destination)")
+  current_folder=$(PYTHONPATH="${APP_DIR}" python3 -c 'import sys; from pathlib import Path; from core.config import load_config; print(load_config(Path(sys.argv[1])).backup.local_folder)' "${CFG_FILE}")
+  current_dest=$(PYTHONPATH="${APP_DIR}" python3 -c 'import sys; from pathlib import Path; from core.config import load_config; print(load_config(Path(sys.argv[1])).backup.destination)' "${CFG_FILE}")
   read -r -p "Local backup folder [${current_folder}]: " input_folder
   read -r -p "Google Drive destination [${current_dest}]: " input_dest
   if [[ -n "$input_folder" || -n "$input_dest" ]]; then
@@ -191,24 +207,44 @@ PY
   fi
 fi
 
-# 5. Install Omarchy top-panel plugin (copy files, never symlink inside plugin dir)
+# 5. Install Omarchy top-panel plugin (validate destination, preserve Marketplace checkouts, replace only owned files)
 if [[ "$SKIP_PANEL" -eq 0 ]]; then
   if [[ -d "${XDG_CONFIG_HOME}/omarchy" ]] || command -v omarchy >/dev/null 2>&1; then
-    info "Installing Omarchy bar plugin (${PLUGIN_ID}) to ${OMARCHY_PLUGIN_DIR}..."
-    # Clean up legacy local.gdrive-backup folder if migrating
-    if [[ -d "${XDG_CONFIG_HOME}/omarchy/plugins/local.gdrive-backup" ]]; then
-      omarchy plugin disable local.gdrive-backup >/dev/null 2>&1 || true
-      rm -rf "${XDG_CONFIG_HOME}/omarchy/plugins/local.gdrive-backup"
+    PLUGINS_BASE="${XDG_CONFIG_HOME}/omarchy/plugins"
+    mkdir -p "${PLUGINS_BASE}"
+    if [[ -L "${PLUGINS_BASE}" ]] || [[ -L "${OMARCHY_PLUGIN_DIR}" ]]; then
+      err "Refusing to modify symlinked Omarchy plugin path: ${OMARCHY_PLUGIN_DIR}"
+      exit 1
     fi
-    mkdir -p "${OMARCHY_PLUGIN_DIR}"
-    rm -rf "${OMARCHY_PLUGIN_DIR:?}/"*
-    cp -a \
-      "${REPO_ROOT}/manifest.json" \
-      "${REPO_ROOT}/LICENSE" \
-      "${REPO_ROOT}/Panel.qml" \
-      "${REPO_ROOT}/GDriveIcon.qml" \
-      "${REPO_ROOT}/Model.js" \
-      "${OMARCHY_PLUGIN_DIR}/"
+    PLUGINS_BASE_REAL="$(realpath -m "${PLUGINS_BASE}")"
+    PLUGIN_DIR_REAL="$(realpath -m "${OMARCHY_PLUGIN_DIR}")"
+    if [[ "${PLUGIN_DIR_REAL}" != "${PLUGINS_BASE_REAL}/${PLUGIN_ID}" ]]; then
+      err "Resolved plugin directory escapes ${PLUGINS_BASE_REAL}: ${PLUGIN_DIR_REAL}"
+      exit 1
+    fi
+
+    # Clean up legacy non-symlink local.gdrive-backup folder if migrating
+    LEGACY_PLUGIN_DIR="${PLUGINS_BASE}/local.gdrive-backup"
+    if [[ -d "${LEGACY_PLUGIN_DIR}" && ! -L "${LEGACY_PLUGIN_DIR}" ]]; then
+      LEGACY_REAL="$(realpath -m "${LEGACY_PLUGIN_DIR}")"
+      if [[ "${LEGACY_REAL}" == "${PLUGINS_BASE_REAL}/local.gdrive-backup" ]]; then
+        if command -v omarchy >/dev/null 2>&1; then
+          omarchy plugin disable local.gdrive-backup >/dev/null 2>&1 || true
+        fi
+        rm -rf "${LEGACY_PLUGIN_DIR}"
+      fi
+    fi
+
+    if [[ "${REPO_ROOT_REAL}" == "${PLUGIN_DIR_REAL}" ]] || [[ -d "${OMARCHY_PLUGIN_DIR}/.git" ]]; then
+      info "Preserving Marketplace-managed plugin checkout at ${OMARCHY_PLUGIN_DIR}..."
+    else
+      info "Installing Omarchy bar plugin (${PLUGIN_ID}) to ${OMARCHY_PLUGIN_DIR}..."
+      mkdir -p "${OMARCHY_PLUGIN_DIR}"
+      for owned_file in manifest.json LICENSE Panel.qml GDriveIcon.qml Model.js; do
+        install -m 0644 "${REPO_ROOT}/${owned_file}" "${OMARCHY_PLUGIN_DIR}/${owned_file}"
+      done
+    fi
+
     if command -v omarchy >/dev/null 2>&1; then
       omarchy plugin validate "${OMARCHY_PLUGIN_DIR}"
       omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true

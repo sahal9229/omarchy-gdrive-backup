@@ -47,7 +47,11 @@ if command -v omarchy >/dev/null 2>&1; then
   omarchy plugin disable "${PLUGIN_ID}" >/dev/null 2>&1 || true
   omarchy plugin disable local.gdrive-backup >/dev/null 2>&1 || true
 fi
-rm -rf "${OMARCHY_PLUGIN_DIR}" "${XDG_CONFIG_HOME}/omarchy/plugins/local.gdrive-backup"
+for pdir in "${OMARCHY_PLUGIN_DIR}" "${XDG_CONFIG_HOME}/omarchy/plugins/local.gdrive-backup"; do
+  if [[ -e "${pdir}" && ! -L "${pdir}" ]]; then
+    rm -rf "${pdir}"
+  fi
+done
 if command -v omarchy-shell >/dev/null 2>&1; then
   omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
 fi
