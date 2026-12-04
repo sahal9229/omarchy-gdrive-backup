@@ -79,7 +79,7 @@ Panel {
 
   readonly property color barIconColor: {
     if (isFailed) return urgent
-    if (isUploading) return accent
+    if (isUploading && !(bar && bar.transparent)) return accent
     if (isSkippedLowBattery) return Qt.darker(barForeground, 1.55)
     return barForeground
   }
@@ -207,7 +207,6 @@ Panel {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  Component.onCompleted: refreshSnapshot()
   onOpenedChanged: {
     if (opened) {
       actionBanner = ""
@@ -221,13 +220,12 @@ Panel {
     }
   }
 
-  // Probe whether main.py sits inside this plugin directory (e.g. omarchy plugin add)
+  // Probe asynchronously whether main.py sits inside this plugin directory
   FileView {
     id: localMainProbe
     path: root.pluginMainPy
     watchChanges: false
     printErrors: false
-    blockLoading: true
     onLoaded: root.hasLocalMainPy = text().length > 0
   }
 
