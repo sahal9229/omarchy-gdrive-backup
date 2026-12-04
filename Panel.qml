@@ -45,7 +45,7 @@ Panel {
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
-  readonly property color dim: Qt.darker(foreground, 1.5)
+  readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
   readonly property var stateObj: {
@@ -64,6 +64,18 @@ Panel {
   readonly property bool isSkippedLowBattery: backupStatus === "Skipped: Low battery"
   readonly property bool hasPending: stateObj.pending_scheduled_backup === true
   readonly property int uploadPercent: stateObj.progress ? Number(stateObj.progress.percent || 0) : 0
+
+  readonly property real quotaUsed: stateObj.drive_quota && stateObj.drive_quota.used ? Number(stateObj.drive_quota.used) : 0
+  readonly property real quotaTotal: stateObj.drive_quota && stateObj.drive_quota.total ? Number(stateObj.drive_quota.total) : 0
+  readonly property real quotaFraction: quotaTotal > 0 ? Math.min(1, Math.max(0.02, quotaUsed / quotaTotal)) : 0
+
+  readonly property string heroMetaText: {
+    if (settingsMode) return "SETTINGS"
+    if (isUploading) return backupStatus.toUpperCase() + (uploadPercent > 0 ? " · " + uploadPercent + "%" : "")
+    var ts = Model.formatTimestamp(stateObj.last_backup_time)
+    if (ts !== "Never") return backupStatus.toUpperCase() + " · " + ts.toUpperCase()
+    return backupStatus.toUpperCase()
+  }
 
   readonly property color barIconColor: {
     if (isFailed) return urgent
@@ -163,6 +175,13 @@ Panel {
     actionProc.running = true
     actionBanner = "Opened OAuth reconnect terminal."
     actionBannerError = false
+  }
+
+  function toggleSettingsView() {
+    if (!settingsMode) syncFormFromConfig(configObj)
+    actionBanner = ""
+    actionBannerError = false
+    settingsMode = !settingsMode
   }
 
   function saveSettings() {
@@ -345,7 +364,7 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(Style.space(410))
+    contentWidth: panel.fittedContentWidth(Style.space(390))
     contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(580))
 
     content: PanelKeyCatcher {
@@ -359,6 +378,15 @@ Panel {
         else root.close()
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
+      onTextKey: function(t) {
+        if (confirmDialog.opened || root.settingsMode) return
+        var k = t.toLowerCase()
+        if (k === "r") root.refreshSnapshot()
+        else if (k === "u") root.requestUploadConfirmation()
+        else if (k === "t") root.testConnection()
+        else if (k === "l") root.openLogs()
+        else if (k === "s") root.toggleSettingsView()
+      }
 
       Keys.onPressed: function(event) {
         if (confirmDialog.handleKey(event)) event.accepted = true
@@ -380,12 +408,12 @@ Panel {
           width: panelFlick.width
           spacing: Style.space(12)
 
-          // Header
+          // ---------- Header ----------
           PanelHero {
             width: parent.width
             title: "Google Drive Backup"
-            meta: root.backupStatus
-            detail: root.hasPending ? "Pending" : (root.isUploading ? root.uploadPercent + "%" : "")
+            meta: root.heroMetaText
+            detail: root.hasPending ? "Pending" : ""
             foreground: root.foreground
             fontFamily: root.fontFamily
             iconComponent: Component {
@@ -395,80 +423,57 @@ Panel {
               }
             }
             trailingControl: Component {
-              PanelActionButton {
-                iconText: "󰑐"
-                tooltipText: "Refresh status"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                enabled: !root.refreshing
-                onClicked: root.refreshSnapshot()
+              Row {
+                spacing: Style.space(4)
+
+                PanelActionButton {
+                  iconText: "󰑐"
+                  tooltipText: "Refresh (R)"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: !root.refreshing
+                  onClicked: root.refreshSnapshot()
+                }
+
+                PanelActionButton {
+                  iconText: root.settingsMode ? "󰅖" : "󰒓"
+                  tooltipText: root.settingsMode ? "Back to overview (Esc)" : "Settings (S)"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: root.settingsMode
+                  onClicked: root.toggleSettingsView()
+                }
               }
             }
           }
 
-          // Action / Feedback banner
-          Text {
+          // ---------- Action / Error Feedback ----------
+          BorderSurface {
             visible: root.actionBanner !== "" || (root.isFailed && Model.cleanText(root.stateObj.last_error) !== "")
             width: parent.width
-            textFormat: Text.PlainText
-            text: root.actionBanner !== "" ? root.actionBanner : Model.cleanText(root.stateObj.last_error)
-            color: (root.actionBannerError || (root.actionBanner === "" && root.isFailed)) ? root.urgent : root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
-          }
-
-          // Active transfer progress bar
-          Column {
-            visible: root.isUploading
-            width: parent.width
-            spacing: Style.space(6)
-
-            Item {
-              width: parent.width
-              implicitHeight: Style.space(6)
-
-              Rectangle {
-                anchors.fill: parent
-                radius: height / 2
-                color: Util.alpha(root.foreground, 0.14)
-              }
-
-              Rectangle {
-                height: parent.height
-                radius: height / 2
-                color: root.accent
-                width: Math.max(height, parent.width * Math.min(1, Math.max(0.05, root.uploadPercent / 100)))
-                Behavior on width { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
-              }
-            }
+            implicitHeight: bannerText.implicitHeight + Style.space(14)
+            radius: Style.cornerRadius
+            color: (root.actionBannerError || (root.actionBanner === "" && root.isFailed))
+              ? Util.alpha(root.urgent, 0.14)
+              : Style.normalFillFor(root.foreground, root.accent)
+            borderSpec: Border.controlSpec(
+              "normal",
+              (root.actionBannerError || (root.actionBanner === "" && root.isFailed)) ? root.urgent : root.foreground,
+              root.accent
+            )
 
             Text {
-              width: parent.width
+              id: bannerText
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.margins: Style.space(10)
               textFormat: Text.PlainText
-              text: {
-                var p = root.stateObj.progress || {}
-                var parts = [root.uploadPercent + "%"]
-                if (p.bytes_done && p.bytes_total) parts.push(Model.cleanText(p.bytes_done) + " / " + Model.cleanText(p.bytes_total))
-                if (p.speed) parts.push(Model.cleanText(p.speed))
-                if (p.eta) parts.push("ETA " + Model.cleanText(p.eta))
-                return parts.join(" · ")
-              }
-              color: root.dim
+              text: root.actionBanner !== "" ? root.actionBanner : Model.cleanText(root.stateObj.last_error)
+              color: (root.actionBannerError || (root.actionBanner === "" && root.isFailed)) ? root.urgent : root.foreground
               font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              elide: Text.ElideRight
-            }
-
-            Text {
-              visible: !!(root.stateObj.progress && root.stateObj.progress.current_file)
-              width: parent.width
-              textFormat: Text.PlainText
-              text: Model.cleanText(root.stateObj.progress.current_file)
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              elide: Text.ElideMiddle
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
             }
           }
 
@@ -478,110 +483,193 @@ Panel {
             width: parent.width
             spacing: Style.space(12)
 
-            // Primary actions
-            Row {
+            // ---------- Primary & Secondary Actions ----------
+            Column {
               width: parent.width
               spacing: Style.space(8)
 
               Button {
-                text: root.isUploading ? "Uploading…" : "Upload Now"
-                iconText: "󰕒"
+                width: parent.width
+                text: root.isUploading
+                  ? ("Uploading… " + root.uploadPercent + "%")
+                  : "Upload Now"
+                iconText: root.isUploading ? "󰑐" : "󰕒"
+                iconSpinning: root.isUploading
+                fontSize: Style.font.subtitle
+                verticalPadding: Style.spacing.controlPaddingY + Style.space(3)
                 bordered: true
                 selected: !root.isUploading
                 enabled: !root.isUploading
                 foreground: root.foreground
                 accent: root.accent
+                tooltipText: "Start incremental backup now (U)"
                 onClicked: root.requestUploadConfirmation()
               }
 
-              Button {
-                text: root.testingDrive ? "Testing…" : "Test"
-                iconText: "󰖟"
-                bordered: true
-                enabled: !root.testingDrive
-                foreground: root.foreground
-                accent: root.accent
-                onClicked: root.testConnection()
+              Row {
+                width: parent.width
+                spacing: Style.space(8)
+
+                readonly property real halfWidth: (width - spacing) / 2
+
+                Button {
+                  width: parent.halfWidth
+                  text: root.testingDrive ? "Testing…" : (root.stateObj.drive_connected === false ? "Reconnect" : "Test Drive")
+                  iconText: root.stateObj.drive_connected === false ? "󰌆" : "󰖟"
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.spacing.controlPaddingY + Style.space(1)
+                  bordered: true
+                  enabled: !root.testingDrive
+                  foreground: root.stateObj.drive_connected === false ? root.urgent : root.foreground
+                  accent: root.stateObj.drive_connected === false ? root.urgent : root.accent
+                  tooltipText: root.stateObj.drive_connected === false ? "Re-authenticate Google Drive OAuth" : "Verify network & Google Drive (T)"
+                  onClicked: root.stateObj.drive_connected === false ? root.reconnectDrive() : root.testConnection()
+                }
+
+                Button {
+                  width: parent.halfWidth
+                  text: "View Logs"
+                  iconText: "󰌱"
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.spacing.controlPaddingY + Style.space(1)
+                  bordered: true
+                  foreground: root.foreground
+                  accent: root.accent
+                  tooltipText: "Open rotating backup log in terminal (L)"
+                  onClicked: root.openLogs()
+                }
+              }
+            }
+
+            // ---------- Live Transfer Progress OR Drive Quota Bar ----------
+            Column {
+              visible: root.isUploading || root.quotaTotal > 0
+              width: parent.width
+              spacing: Style.space(5)
+
+              Item {
+                width: parent.width
+                implicitHeight: Style.space(6)
+
+                Rectangle {
+                  anchors.fill: parent
+                  radius: height / 2
+                  color: Util.alpha(root.foreground, 0.12)
+                }
+
+                Rectangle {
+                  height: parent.height
+                  radius: height / 2
+                  color: root.foreground
+                  width: root.isUploading
+                    ? Math.max(height, parent.width * Math.min(1, Math.max(0.04, root.uploadPercent / 100)))
+                    : Math.max(height, parent.width * root.quotaFraction)
+                  Behavior on width { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
+                }
               }
 
-              Button {
-                text: "Logs"
-                iconText: "󰌱"
-                bordered: true
-                foreground: root.foreground
-                accent: root.accent
-                onClicked: root.openLogs()
-              }
+              Row {
+                width: parent.width
 
-              Button {
-                text: "Settings"
-                iconText: "󰒓"
-                bordered: true
-                foreground: root.foreground
-                accent: root.accent
-                onClicked: {
-                  root.syncFormFromConfig(root.configObj)
-                  root.settingsMode = true
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.isUploading
+                    ? (root.stateObj.progress && root.stateObj.progress.current_file
+                      ? Model.cleanText(root.stateObj.progress.current_file)
+                      : "Transferring files…")
+                    : "Drive Storage"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  width: parent.width - rightProgressText.implicitWidth - Style.space(8)
+                  elide: Text.ElideMiddle
+                }
+
+                Text {
+                  id: rightProgressText
+                  textFormat: Text.PlainText
+                  text: {
+                    if (root.isUploading) {
+                      var p = root.stateObj.progress || {}
+                      var parts = []
+                      if (p.bytes_done && p.bytes_total) parts.push(Model.cleanText(p.bytes_done) + "/" + Model.cleanText(p.bytes_total))
+                      if (p.speed) parts.push(Model.cleanText(p.speed))
+                      if (p.eta) parts.push(Model.cleanText(p.eta))
+                      return parts.length > 0 ? parts.join(" · ") : (root.uploadPercent + "%")
+                    }
+                    return Model.formatDriveQuota(root.stateObj.drive_quota)
+                  }
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
                 }
               }
             }
 
             PanelSeparator { foreground: root.foreground }
 
-            // Status summary rows
+            // ---------- Compact Key-Value Telemetry ----------
             Column {
               width: parent.width
-              spacing: Style.space(8)
+              spacing: Style.space(7)
 
-              InfoRow { label: "Backup Status"; value: root.backupStatus + (root.statusMessage ? " — " + root.statusMessage : "") }
-              InfoRow {
+              InfoPair {
+                label: "Status"
+                value: root.statusMessage || root.backupStatus
+              }
+              InfoPair {
                 label: "Last Backup"
                 value: {
                   var ts = Model.formatTimestamp(root.stateObj.last_backup_time)
                   var sum = root.stateObj.last_summary
                   if (sum && sum.files_transferred !== undefined && root.stateObj.last_backup_time) {
-                    return ts + " (" + sum.files_transferred + " files, " + Model.formatBytes(sum.bytes_transferred || 0) + ")"
+                    return ts + " · " + sum.files_transferred + " files (" + Model.formatBytes(sum.bytes_transferred || 0) + ")"
                   }
                   return ts
                 }
               }
-              InfoRow {
+              InfoPair {
                 label: "Next Scheduled"
                 value: root.scheduleObj.enabled
                   ? (Model.cleanText(root.scheduleObj.next_elapse || "Enabled") + " (" + Model.cleanText(root.configObj.schedule_days || "Mon..Fri") + ")")
                   : "Disabled"
               }
-              InfoRow {
+              InfoPair {
                 label: "Battery"
                 value: Model.formatBattery(root.batteryObj) + (root.batteryObj.low_battery_warning ? " (Below " + (root.batteryObj.threshold || 30) + "%)" : "")
               }
-              InfoRow {
+              InfoPair {
                 label: "Google Drive"
-                value: {
-                  var msg = Model.cleanText(root.stateObj.drive_status_message || "Not checked")
-                  var q = Model.formatDriveQuota(root.stateObj.drive_quota)
-                  return q !== "" ? msg + " · " + q : msg
-                }
-              }
-              InfoRow {
-                label: "Local Folder"
-                value: Model.cleanText(root.configObj.local_folder || "~/Documents/ML-Projects")
-              }
-              InfoRow {
-                label: "Destination"
-                value: Model.cleanText(root.configObj.destination || "gdrive:Omarchy-Backups/ML-Projects")
+                value: Model.cleanText(root.stateObj.drive_status_message || "Not checked")
               }
             }
 
-            Button {
-              visible: root.stateObj.drive_connected === false
+            // ---------- Source & Destination Card ----------
+            BorderSurface {
               width: parent.width
-              text: "Reconnect Google Drive (OAuth)"
-              iconText: "󰌆"
-              bordered: true
-              foreground: root.urgent
-              accent: root.urgent
-              onClicked: root.reconnectDrive()
+              implicitHeight: pathsCol.implicitHeight + Style.space(18)
+              radius: Style.cornerRadius
+              color: Style.normalFillFor(root.foreground, root.accent)
+              borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+
+              Column {
+                id: pathsCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: Style.space(10)
+                spacing: Style.space(5)
+
+                PathLineItem {
+                  icon: "󰉋"
+                  text: Model.cleanText(root.configObj.local_folder || "~/Documents/ML-Projects")
+                }
+
+                PathLineItem {
+                  icon: "󰊭"
+                  text: Model.cleanText(root.configObj.destination || "gdrive:Omarchy-Backups/ML-Projects")
+                }
+              }
             }
           }
 
@@ -589,115 +677,144 @@ Panel {
           Column {
             visible: root.settingsMode
             width: parent.width
-            spacing: Style.space(10)
+            spacing: Style.space(12)
 
             PanelSeparator { foreground: root.foreground }
 
-            PanelSectionHeader {
-              text: "BACKUP SETTINGS"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
-
-            SettingField {
-              label: "Local backup folder"
-              value: root.editLocalFolder
-              placeholder: "~/Documents/ML-Projects"
-              onValueEdited: function(v) { root.editLocalFolder = v }
-            }
-
-            SettingField {
-              label: "Google Drive destination"
-              value: root.editDestination
-              placeholder: "gdrive:Omarchy-Backups/ML-Projects"
-              onValueEdited: function(v) { root.editDestination = v }
-            }
-
-            Row {
-              width: parent.width
-              spacing: Style.space(10)
-
-              SettingField {
-                width: (parent.width - Style.space(10)) * 0.45
-                label: "Battery threshold (%)"
-                value: root.editThreshold
-                placeholder: "30"
-                onValueEdited: function(v) { root.editThreshold = v }
-              }
-
-              SettingField {
-                width: (parent.width - Style.space(10)) * 0.55
-                label: "Timezone"
-                value: root.editScheduleTimezone
-                placeholder: "Asia/Kolkata"
-                onValueEdited: function(v) { root.editScheduleTimezone = v }
-              }
-            }
-
-            Row {
-              width: parent.width
-              spacing: Style.space(10)
-
-              SettingField {
-                width: (parent.width - Style.space(10)) * 0.5
-                label: "Schedule days"
-                value: root.editScheduleDays
-                placeholder: "Mon..Fri"
-                onValueEdited: function(v) { root.editScheduleDays = v }
-              }
-
-              SettingField {
-                width: (parent.width - Style.space(10)) * 0.5
-                label: "Schedule time"
-                value: root.editScheduleTime
-                placeholder: "07:00:00"
-                onValueEdited: function(v) { root.editScheduleTime = v }
-              }
-            }
-
-            SettingToggleRow {
-              label: "Scheduled weekday backup"
-              checked: root.editScheduleEnabled
-              onToggled: root.editScheduleEnabled = !root.editScheduleEnabled
-            }
-
-            SettingToggleRow {
-              label: "Checksum comparison"
-              checked: root.editChecksum
-              onToggled: root.editChecksum = !root.editChecksum
-            }
-
-            SettingToggleRow {
-              label: "Desktop notifications"
-              checked: root.editNotifications
-              onToggled: root.editNotifications = !root.editNotifications
-            }
-
-            Row {
+            Column {
               width: parent.width
               spacing: Style.space(8)
 
-              Button {
-                text: root.savingSettings ? "Saving…" : "Save"
-                iconText: "󰄬"
-                bordered: true
-                selected: true
-                enabled: !root.savingSettings
+              PanelSectionHeader {
+                text: "BACKUP PATHS"
                 foreground: root.foreground
-                accent: root.accent
-                onClicked: root.saveSettings()
+                fontFamily: root.fontFamily
+              }
+
+              SettingField {
+                label: "Local backup folder"
+                value: root.editLocalFolder
+                placeholder: "~/Documents/ML-Projects"
+                onValueEdited: function(v) { root.editLocalFolder = v }
+              }
+
+              SettingField {
+                label: "Google Drive destination"
+                value: root.editDestination
+                placeholder: "gdrive:Omarchy-Backups/ML-Projects"
+                onValueEdited: function(v) { root.editDestination = v }
+              }
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(8)
+
+              PanelSectionHeader {
+                text: "BATTERY & SCHEDULE"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              Row {
+                width: parent.width
+                spacing: Style.space(8)
+
+                SettingField {
+                  width: (parent.width - Style.space(8)) * 0.42
+                  label: "Min battery (%)"
+                  value: root.editThreshold
+                  placeholder: "30"
+                  onValueEdited: function(v) { root.editThreshold = v }
+                }
+
+                SettingField {
+                  width: (parent.width - Style.space(8)) * 0.58
+                  label: "Timezone"
+                  value: root.editScheduleTimezone
+                  placeholder: "Asia/Kolkata"
+                  onValueEdited: function(v) { root.editScheduleTimezone = v }
+                }
+              }
+
+              Row {
+                width: parent.width
+                spacing: Style.space(8)
+
+                SettingField {
+                  width: (parent.width - Style.space(8)) * 0.5
+                  label: "Days"
+                  value: root.editScheduleDays
+                  placeholder: "Mon..Fri"
+                  onValueEdited: function(v) { root.editScheduleDays = v }
+                }
+
+                SettingField {
+                  width: (parent.width - Style.space(8)) * 0.5
+                  label: "Time"
+                  value: root.editScheduleTime
+                  placeholder: "07:00:00"
+                  onValueEdited: function(v) { root.editScheduleTime = v }
+                }
+              }
+
+              SettingToggleRow {
+                label: "Scheduled weekday backup"
+                checked: root.editScheduleEnabled
+                onToggled: root.editScheduleEnabled = !root.editScheduleEnabled
+              }
+
+              SettingToggleRow {
+                label: "Checksum comparison"
+                checked: root.editChecksum
+                onToggled: root.editChecksum = !root.editChecksum
+              }
+
+              SettingToggleRow {
+                label: "Desktop notifications"
+                checked: root.editNotifications
+                onToggled: root.editNotifications = !root.editNotifications
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(8)
+
+              Row {
+                width: parent.width
+                spacing: Style.space(8)
+                readonly property real halfWidth: (width - spacing) / 2
+
+                Button {
+                  width: parent.halfWidth
+                  text: root.savingSettings ? "Saving…" : "Save"
+                  iconText: "󰄬"
+                  bordered: true
+                  selected: true
+                  enabled: !root.savingSettings
+                  foreground: root.foreground
+                  accent: root.accent
+                  onClicked: root.saveSettings()
+                }
+
+                Button {
+                  width: parent.halfWidth
+                  text: "Cancel"
+                  bordered: true
+                  foreground: root.foreground
+                  accent: root.accent
+                  onClicked: root.settingsMode = false
+                }
               }
 
               Button {
-                text: "Back"
-                bordered: true
-                foreground: root.foreground
-                accent: root.accent
-                onClicked: root.settingsMode = false
-              }
-
-              Button {
-                text: "Reconnect OAuth"
+                width: parent.width
+                text: "Reconnect Google Drive (OAuth)"
+                iconText: "󰌆"
+                fontSize: Style.font.bodySmall
                 bordered: true
                 foreground: root.foreground
                 accent: root.accent
@@ -725,29 +842,58 @@ Panel {
     }
   }
 
-  component InfoRow: Column {
+  component InfoPair: Row {
     property string label: ""
     property string value: ""
     width: parent ? parent.width : Style.space(300)
-    spacing: Style.space(2)
+    spacing: Style.space(10)
 
     Text {
+      id: pairLabel
       textFormat: Text.PlainText
       text: parent.label
       color: root.dim
       font.family: root.fontFamily
-      font.pixelSize: Style.font.caption
-      font.bold: true
+      font.pixelSize: Style.font.bodySmall
     }
 
     Text {
-      width: parent.width
       textFormat: Text.PlainText
       text: parent.value
+      width: Math.max(0, parent.width - pairLabel.implicitWidth - parent.spacing)
+      horizontalAlignment: Text.AlignRight
       color: root.foreground
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
-      wrapMode: Text.WordWrap
+      elide: Text.ElideRight
+    }
+  }
+
+  component PathLineItem: Row {
+    property string icon: ""
+    property string text: ""
+    width: parent ? parent.width : Style.space(300)
+    spacing: Style.space(8)
+
+    Text {
+      id: pathIcon
+      textFormat: Text.PlainText
+      text: parent.icon
+      color: root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      anchors.verticalCenter: parent.verticalCenter
+    }
+
+    Text {
+      textFormat: Text.PlainText
+      text: parent.text
+      width: Math.max(0, parent.width - pathIcon.implicitWidth - parent.spacing)
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      elide: Text.ElideMiddle
+      anchors.verticalCenter: parent.verticalCenter
     }
   }
 
