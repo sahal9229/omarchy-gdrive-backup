@@ -1,0 +1,59 @@
+# Google Drive Backup configuration for Omarchy Linux
+
+[backup]
+# Local directory to back up (tilde ~ is expanded safely)
+local_folder = "~/Documents/ML-Projects"
+
+# Google Drive rclone destination (<remote>:<folder_path>)
+destination = "gdrive:Omarchy-Backups/ML-Projects"
+
+# Compare file checksums where supported (MD5 on Google Drive)
+checksum = true
+
+# Conservative concurrency to keep CPU, memory, and bandwidth low
+transfers = 2
+checkers = 4
+timeout_seconds = 60
+connect_timeout_seconds = 15
+max_retries = 3
+retry_base_delay_seconds = 5
+
+# Optional bandwidth limit, e.g. "5M" (empty = unlimited)
+bwlimit = ""
+
+# Ignore temporary, lock, and partially written files
+exclude_patterns = [
+  "*.tmp",
+  "*.temp",
+  "*.part",
+  "*.partial",
+  "*.crdownload",
+  "*.download",
+  "*.swp",
+  "*.swo",
+  "*~",
+  ".~lock.*",
+  ".goutputstream-*",
+]
+
+[battery]
+# Minimum battery percentage required for scheduled backups on battery power
+threshold = 30
+
+# Allow scheduled backups regardless of battery percentage when AC is connected
+allow_on_ac = true
+
+[schedule]
+# Set to true once setup and configuration are verified
+enabled = false
+days = "Mon..Fri"
+time = "07:00:00"
+timezone = "Asia/Kolkata"
+persistent = true
+
+[notifications]
+enabled = true
+notify_on_start = true
+notify_on_success = true
+notify_on_skip = true
+notify_on_failure = true

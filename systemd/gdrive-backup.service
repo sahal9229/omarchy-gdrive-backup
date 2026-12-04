@@ -1,0 +1,13 @@
+[Unit]
+Description=Google Drive Incremental Backup Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/gdrive-backup run --trigger scheduled --quiet
+StandardOutput=journal
+StandardError=journal
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6

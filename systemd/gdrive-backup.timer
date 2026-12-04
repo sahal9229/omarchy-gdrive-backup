@@ -1,0 +1,10 @@
+[Unit]
+Description=Scheduled Google Drive Backup (Weekdays)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 07:00:00 Asia/Kolkata
+Persistent=true
+Unit=gdrive-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "local.gdrive-backup",
+  "name": "Google Drive Backup",
+  "version": "1.0.0",
+  "author": "Omarchy User",
+  "license": "MIT",
+  "description": "Lightweight Google Drive backup manager with manual upload, weekday scheduling, and battery-aware retry.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Google Drive Backup",
+    "description": "One-click Google Drive backup, status monitor, schedule control, and settings.",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

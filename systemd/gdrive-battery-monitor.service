@@ -1,0 +1,14 @@
+[Unit]
+Description=Event-Driven Battery Monitor for Pending Google Drive Backup
+ConditionPathExists=%h/.local/state/gdrive-backup/pending-backup
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/gdrive-backup monitor-battery
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
