@@ -9,7 +9,7 @@ Designed as a reliable, low-overhead background utility—no Electron, no Node.j
 ## Screenshots
 
 ### Top-Panel Bar Integration
-Native Quickshell bar widget (`local.gdrive-backup`) integrated into the Omarchy top bar with live status color/progress feedback:
+Native Quickshell bar widget (`sahal9229.gdrive-backup`) integrated into the Omarchy top bar with live status color/progress feedback:
 
 ![Omarchy Top Bar Icon](assets/bar-icon.png)
 
@@ -78,12 +78,12 @@ gdrive-backup/
 │   └── state.py                    # Atomic state.json, pending-backup flag, flock guard
 ├── integration/
 │   ├── panel_button.py             # JSON bridge for panel actions & settings
-│   ├── waybar.py                   # Waybar custom module JSON emitter
-│   └── omarchy_plugin/             # Native Omarchy Quickshell bar-widget (`local.gdrive-backup`)
-│       ├── manifest.json
-│       ├── Panel.qml
-│       ├── GDriveIcon.qml
-│       └── Model.js
+│   └── waybar.py                   # Waybar custom module JSON emitter
+├── manifest.json                   # Omarchy shell plugin manifest (sahal9229.gdrive-backup)
+├── LICENSE                         # MIT License
+├── Panel.qml                       # Native Omarchy Quickshell bar widget & popup panel
+├── GDriveIcon.qml                  # Vector cloud-upload bar & hero icon
+├── Model.js                        # QML formatting & JSON helpers
 ├── systemd/
 │   ├── gdrive-backup.service
 │   ├── gdrive-backup.timer
@@ -112,18 +112,25 @@ gdrive-backup/
 
 ## Installation
 
+### Option A: Omarchy Plugin CLI
+```bash
+omarchy plugin add https://github.com/sahal9229/omarchy-gdrive-backup.git --enable
+```
+Then optionally run `./scripts/install.sh` inside `~/.config/omarchy/plugins/sahal9229.gdrive-backup` to enable the weekday `systemd` timer and battery monitor.
+
+### Option B: Full Installer (Panel + CLI + Systemd Timer)
 ```bash
 git clone https://github.com/sahal9229/omarchy-gdrive-backup.git
 cd omarchy-gdrive-backup
 ./scripts/install.sh
 ```
 
-The installer:
+The full installer:
 1. Checks and installs missing Arch packages (`rclone`, `python`, `libnotify`, `upower`, `jq`, `python-gobject`).
 2. Installs the CLI to `~/.local/bin/gdrive-backup` and application files to `~/.local/share/gdrive-backup`.
 3. Creates `~/.config/gdrive-backup/settings.toml` (`0600`) and asks for your local folder and Google Drive destination.
 4. Installs `systemd --user` units into `~/.config/systemd/user/`.
-5. Installs and validates the `local.gdrive-backup` widget in `~/.config/omarchy/plugins/`.
+5. Installs and validates the `sahal9229.gdrive-backup` widget in `~/.config/omarchy/plugins/`.
 6. Validates your local folder and `gdrive:` remote (launching `rclone` OAuth setup if needed).
 7. Enables the weekday timer **only after explicit confirmation**.
 
@@ -171,8 +178,9 @@ User settings live at `~/.config/gdrive-backup/settings.toml`. See the detailed 
 # Run all 17 isolated scenario tests (uses temporary local rclone remotes & sysfs mocks)
 python3 -m unittest discover -s tests -v
 
-# Validate the Omarchy shell plugin manifest
-omarchy plugin validate integration/omarchy_plugin
+# Validate the Omarchy shell plugin manifest & QML
+omarchy plugin validate .
+qmllint -I "$OMARCHY_PATH/shell" *.qml
 ```
 
 ---

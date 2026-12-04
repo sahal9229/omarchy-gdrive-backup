@@ -15,12 +15,12 @@ Or click **Reconnect Google Drive (OAuth)** inside the Omarchy panel widget.
 
 1. Validate the installed plugin:
    ```bash
-   omarchy plugin validate ~/.config/omarchy/plugins/local.gdrive-backup
+   omarchy plugin validate ~/.config/omarchy/plugins/sahal9229.gdrive-backup
    ```
 2. Rescan and enable:
    ```bash
    omarchy-shell shell rescanPlugins
-   omarchy plugin enable local.gdrive-backup
+   omarchy plugin enable sahal9229.gdrive-backup
    ```
 3. Inspect logs if QML failed to load:
    ```bash

@@ -18,7 +18,8 @@ CFG_DIR="${XDG_CONFIG_HOME}/gdrive-backup"
 CFG_FILE="${CFG_DIR}/settings.toml"
 STATE_DIR="${XDG_STATE_HOME}/gdrive-backup"
 SYSTEMD_USER_DIR="${XDG_CONFIG_HOME}/systemd/user"
-OMARCHY_PLUGIN_DIR="${XDG_CONFIG_HOME}/omarchy/plugins/local.gdrive-backup"
+PLUGIN_ID="sahal9229.gdrive-backup"
+OMARCHY_PLUGIN_DIR="${XDG_CONFIG_HOME}/omarchy/plugins/${PLUGIN_ID}"
 
 NON_INTERACTIVE=0
 ENABLE_SCHEDULE=0
@@ -193,16 +194,27 @@ fi
 # 5. Install Omarchy top-panel plugin (copy files, never symlink inside plugin dir)
 if [[ "$SKIP_PANEL" -eq 0 ]]; then
   if [[ -d "${XDG_CONFIG_HOME}/omarchy" ]] || command -v omarchy >/dev/null 2>&1; then
-    info "Installing Omarchy bar plugin to ${OMARCHY_PLUGIN_DIR}..."
+    info "Installing Omarchy bar plugin (${PLUGIN_ID}) to ${OMARCHY_PLUGIN_DIR}..."
+    # Clean up legacy local.gdrive-backup folder if migrating
+    if [[ -d "${XDG_CONFIG_HOME}/omarchy/plugins/local.gdrive-backup" ]]; then
+      omarchy plugin disable local.gdrive-backup >/dev/null 2>&1 || true
+      rm -rf "${XDG_CONFIG_HOME}/omarchy/plugins/local.gdrive-backup"
+    fi
     mkdir -p "${OMARCHY_PLUGIN_DIR}"
     rm -rf "${OMARCHY_PLUGIN_DIR:?}/"*
-    cp -a "${REPO_ROOT}/integration/omarchy_plugin/." "${OMARCHY_PLUGIN_DIR}/"
+    cp -a \
+      "${REPO_ROOT}/manifest.json" \
+      "${REPO_ROOT}/LICENSE" \
+      "${REPO_ROOT}/Panel.qml" \
+      "${REPO_ROOT}/GDriveIcon.qml" \
+      "${REPO_ROOT}/Model.js" \
+      "${OMARCHY_PLUGIN_DIR}/"
     if command -v omarchy >/dev/null 2>&1; then
       omarchy plugin validate "${OMARCHY_PLUGIN_DIR}"
       omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
       sleep 1
-      if ! jq -e '.bar.layout | .. | objects | select(.id? == "local.gdrive-backup")' "${XDG_CONFIG_HOME}/omarchy/shell.json" >/dev/null 2>&1; then
-        omarchy plugin enable local.gdrive-backup --section right >/dev/null 2>&1 || true
+      if ! jq -e --arg id "${PLUGIN_ID}" '.bar.layout | .. | objects | select(.id? == $id)' "${XDG_CONFIG_HOME}/omarchy/shell.json" >/dev/null 2>&1; then
+        omarchy plugin enable "${PLUGIN_ID}" --section right >/dev/null 2>&1 || true
       fi
     fi
     ok "Omarchy panel integration installed."

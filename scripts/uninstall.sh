@@ -14,7 +14,8 @@ BIN_PATH="${HOME}/.local/bin/gdrive-backup"
 CFG_DIR="${XDG_CONFIG_HOME}/gdrive-backup"
 STATE_DIR="${XDG_STATE_HOME}/gdrive-backup"
 SYSTEMD_USER_DIR="${XDG_CONFIG_HOME}/systemd/user"
-OMARCHY_PLUGIN_DIR="${XDG_CONFIG_HOME}/omarchy/plugins/local.gdrive-backup"
+PLUGIN_ID="sahal9229.gdrive-backup"
+OMARCHY_PLUGIN_DIR="${XDG_CONFIG_HOME}/omarchy/plugins/${PLUGIN_ID}"
 
 PURGE_CONFIG=0
 if [[ "${1:-}" == "--purge-config" ]]; then
@@ -43,9 +44,10 @@ ok "Removed systemd user units."
 
 info "Removing Omarchy panel plugin..."
 if command -v omarchy >/dev/null 2>&1; then
+  omarchy plugin disable "${PLUGIN_ID}" >/dev/null 2>&1 || true
   omarchy plugin disable local.gdrive-backup >/dev/null 2>&1 || true
 fi
-rm -rf "${OMARCHY_PLUGIN_DIR}"
+rm -rf "${OMARCHY_PLUGIN_DIR}" "${XDG_CONFIG_HOME}/omarchy/plugins/local.gdrive-backup"
 if command -v omarchy-shell >/dev/null 2>&1; then
   omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
 fi

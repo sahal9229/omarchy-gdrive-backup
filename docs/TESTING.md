@@ -29,7 +29,8 @@ The suite verifies:
 ## Omarchy Plugin Validation
 
 ```bash
-omarchy plugin validate integration/omarchy_plugin
+omarchy plugin validate .
+qmllint -I "$OMARCHY_PATH/shell" *.qml
 ```
 
 ## Live Smoke Test (Read-Only / Dry-Run)

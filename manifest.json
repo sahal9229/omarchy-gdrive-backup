@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "local.gdrive-backup",
+  "id": "sahal9229.gdrive-backup",
   "name": "Google Drive Backup",
   "version": "1.0.0",
-  "author": "Omarchy User",
+  "author": "sahal9229",
   "license": "MIT",
-  "description": "Lightweight Google Drive backup manager with manual upload, weekday scheduling, and battery-aware retry.",
+  "description": "Lightweight Google Drive backup manager for Omarchy with manual upload, weekday systemd scheduling, and event-driven battery retry.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "Google Drive Backup",
-    "description": "One-click Google Drive backup, status monitor, schedule control, and settings.",
+    "description": "One-click Google Drive backup, live progress, weekday schedule control, and settings.",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right"

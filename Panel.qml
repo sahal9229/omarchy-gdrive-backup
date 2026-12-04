@@ -9,13 +9,18 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "local.gdrive-backup"
-  ipcTarget: "local.gdrive-backup"
+  moduleName: "sahal9229.gdrive-backup"
+  ipcTarget: "sahal9229.gdrive-backup"
   manageIpc: false
 
   readonly property string homeDir: Quickshell.env("HOME")
   readonly property string stateFilePath: (Quickshell.env("XDG_STATE_HOME") || (homeDir + "/.local/state")) + "/gdrive-backup/state.json"
-  readonly property string cliBin: homeDir + "/.local/bin/gdrive-backup"
+  readonly property string pluginMainPy: {
+    var raw = String(Qt.resolvedUrl("main.py"))
+    return raw.indexOf("file://") === 0 ? decodeURIComponent(raw.substring(7)) : raw
+  }
+  readonly property string installedCliBin: homeDir + "/.local/bin/gdrive-backup"
+  property bool hasLocalMainPy: false
 
   property var snapshot: ({})
   property var liveState: ({})
@@ -74,10 +79,15 @@ Panel {
     return tip
   }
 
+  function cliCommand(args) {
+    if (hasLocalMainPy) return ["python3", root.pluginMainPy].concat(args)
+    return [root.installedCliBin].concat(args)
+  }
+
   function refreshSnapshot() {
     if (snapshotProc.running) return
     refreshing = true
-    snapshotProc.command = [cliBin, "panel", "snapshot"]
+    snapshotProc.command = cliCommand(["panel", "snapshot"])
     snapshotProc.running = true
   }
 
@@ -128,7 +138,7 @@ Panel {
     if (uploadProc.running || isUploading) return
     actionBanner = "Starting backup..."
     actionBannerError = false
-    uploadProc.command = [cliBin, "panel", "upload"]
+    uploadProc.command = cliCommand(["panel", "upload"])
     uploadProc.running = true
   }
 
@@ -137,19 +147,19 @@ Panel {
     testingDrive = true
     actionBanner = "Testing Google Drive connection..."
     actionBannerError = false
-    testProc.command = [cliBin, "panel", "test-drive"]
+    testProc.command = cliCommand(["panel", "test-drive"])
     testProc.running = true
   }
 
   function openLogs() {
     if (actionProc.running) return
-    actionProc.command = [cliBin, "panel", "open-logs"]
+    actionProc.command = cliCommand(["panel", "open-logs"])
     actionProc.running = true
   }
 
   function reconnectDrive() {
     if (actionProc.running) return
-    actionProc.command = [cliBin, "panel", "reconnect"]
+    actionProc.command = cliCommand(["panel", "reconnect"])
     actionProc.running = true
     actionBanner = "Opened OAuth reconnect terminal."
     actionBannerError = false
@@ -171,7 +181,7 @@ Panel {
       checksum: editChecksum,
       notifications_enabled: editNotifications
     })
-    saveProc.command = [cliBin, "panel", "set-settings", "--payload", payload]
+    saveProc.command = cliCommand(["panel", "set-settings", "--payload", payload])
     saveProc.running = true
   }
 
@@ -190,6 +200,16 @@ Panel {
       var dlg = panel.loadedContent ? panel.loadedContent.confirmDialog : null
       if (dlg) dlg.opened = false
     }
+  }
+
+  // Probe whether main.py sits inside this plugin directory (e.g. omarchy plugin add)
+  FileView {
+    id: localMainProbe
+    path: root.pluginMainPy
+    watchChanges: false
+    printErrors: false
+    blockLoading: true
+    onLoaded: root.hasLocalMainPy = text().length > 0
   }
 
   // Event-driven watch on state.json (zero polling while idle & closed)
@@ -277,18 +297,18 @@ Panel {
 
   ShellIpc {
     target: root.ipcTarget
-    function open(): void { root.open() }
-    function close(): void { root.close() }
-    function show(): void { root.open() }
-    function hide(): void { root.close() }
-    function toggle(): void { root.toggle() }
-    function refresh(): string { root.refreshSnapshot(); return "ok" }
-    function upload(): string {
+    function open() { root.open() }
+    function close() { root.close() }
+    function show() { root.open() }
+    function hide() { root.close() }
+    function toggle() { root.toggle() }
+    function refresh() { root.refreshSnapshot(); return "ok" }
+    function upload() {
       root.open()
       Qt.callLater(function() { root.requestUploadConfirmation() })
       return "ok"
     }
-    function status(): string { return root.backupStatus }
+    function status() { return root.backupStatus }
   }
 
   BarIconButton {
